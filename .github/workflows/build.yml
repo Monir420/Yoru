@@ -66,7 +66,9 @@ jobs:
           mkdir -p out
           cp ../yoru_defconfig out/.config
           ARGS="O=out ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          scripts/config --file out/.config -e KSU_SUSFS
           make $ARGS olddefconfig
+          grep -x 'CONFIG_KSU_SUSFS=y' out/.config
           make -j$(nproc) $ARGS Image.gz-dtb
 
       - name: Make flashable zip
