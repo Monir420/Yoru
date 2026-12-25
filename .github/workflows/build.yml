@@ -66,7 +66,6 @@ jobs:
           mkdir -p out
           cp ../yoru_defconfig out/.config
           ARGS="O=out ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
-          scripts/config --file out/.config -d KSU_SUSFS
           make $ARGS olddefconfig
           make -j$(nproc) $ARGS Image.gz-dtb
 
