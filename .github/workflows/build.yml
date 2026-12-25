@@ -1,5 +1,15 @@
-name: Build vince GPU fix
-on: workflow_dispatch
+name: Build vince 4.19 CIP135
+on:
+  workflow_dispatch:
+    inputs:
+      gpu_fix:
+        description: "Apply GPU devfreq patch"
+        type: boolean
+        default: false
+      susfs:
+        description: "Enable KSU SUSFS"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -14,13 +24,29 @@ jobs:
 
       - name: Get source and compiler
         run: |
-          git init -q kernel
-          git -C kernel fetch -q --depth 1 https://github.com/imren0x/msm-4.19 b0e4e58f018bd6f68c4d942adbd868e18424801c
-          git -C kernel checkout -q FETCH_HEAD
+          git clone -q --filter=blob:none --no-checkout --single-branch -b lineage-20 https://github.com/imren0x/android_kernel_qcom_msm8953 kernel
+          FOUND=
+          for c in $(git -C kernel rev-list --first-parent HEAD); do
+            if [ "$(git -C kernel show $c:localversion-cip)" = "-cip135" ]; then
+              FOUND=$c
+              break
+            fi
+          done
+          test -n "$FOUND"
+          git -C kernel checkout -q $FOUND
+          git -C kernel log -1 --format='Using %H %cd %s'
+
+          add() { rm -rf "kernel/$3"; git clone -q --depth 1 -b "$2" "https://github.com/$1" "kernel/$3"; }
+          add imren0x/kernel_devicetree_msm-4.19 main arch/arm64/boot/dts/vendor-legacy
+          add Mi-Thorium/vendor_qcom_opensource_wlan_prima wlan/LA.UM.9.6.4/mithorium/master drivers/staging/prima
+          add imren0x/kernel_techpack_xiaomi-titanium techpack/titanium/4.19/master techpack/xiaomi-titanium
+          add imren0x/kernel_techpack_audio-legacy audio/4.19/master techpack/audio-legacy
+
           git clone -q --depth 1 https://github.com/kdrag0n/proton-clang clang
           git clone -q --depth 1 https://github.com/osm0sis/AnyKernel3 ak3
 
       - name: Apply GPU fix
+        if: ${{ inputs.gpu_fix }}
         run: |
           cat > fix.patch <<'PATCH'
           diff --git a/drivers/gpu/msm/kgsl_pwrscale.c b/drivers/gpu/msm/kgsl_pwrscale.c
@@ -60,40 +86,51 @@ jobs:
           git -C kernel apply ../fix.patch
 
       - name: Build
+        env:
+          SUSFS: ${{ inputs.susfs }}
         run: |
           export PATH="$PWD/clang/bin:$PATH"
           cd kernel
           mkdir -p out
           cp ../yoru_defconfig out/.config
           ARGS="O=out ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
-          scripts/config --file out/.config -e KSU_SUSFS
+          if [ "$SUSFS" = "true" ]; then
+            scripts/config --file out/.config -e KSU_SUSFS
+          fi
           make $ARGS olddefconfig
-          grep -x 'CONFIG_KSU_SUSFS=y' out/.config
+
+          echo "=== config diff (< running kernel, > this build) ==="
+          diff <(grep '^CONFIG_' ../yoru_defconfig | sort) <(grep '^CONFIG_' out/.config | sort) || true
+          grep -qx 'CONFIG_KSU=y' out/.config || echo "::warning::CONFIG_KSU is off, this build will have no KernelSU"
+          if [ "$SUSFS" = "true" ]; then
+            grep -x 'CONFIG_KSU_SUSFS=y' out/.config
+          fi
+
           make -j$(nproc) $ARGS Image.gz-dtb
 
-      - name: Make flashable zip
+      - name: Prepare AnyKernel3
         run: |
           cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/
           cd ak3
           rm -rf .git .github README.md
           cat > anykernel.sh <<'AK'
           properties() { '
-          kernel.string=vince GPU fix test
+          kernel.string=vince 4.19 CIP135 test
           do.devicecheck=1
           do.modules=0
           do.cleanup=1
           device.name1=vince
           '; }
-          block=/dev/block/bootdevice/by-name/boot;
-          is_slot_device=0;
-          ramdisk_compression=auto;
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
           . tools/ak3-core.sh;
           split_boot;
           flash_boot;
           AK
-          zip -qr9 ../vince-gpufix.zip .
 
+      # Upload the folder itself, so the downloaded zip can be flashed directly
       - uses: actions/upload-artifact@v4
         with:
-          name: vince-gpufix
-          path: vince-gpufix.zip
+          name: vince-cip135-gpu-${{ inputs.gpu_fix }}-susfs-${{ inputs.susfs }}
+          path: ak3/
