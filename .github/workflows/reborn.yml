@@ -1,0 +1,223 @@
+name: Build Sleepy-Reborn (vince 4.19)
+on:
+  workflow_dispatch:
+    inputs:
+      gpu_fix:
+        description: "Apply GPU devfreq patch"
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Get source and compiler
+        run: |
+          # mi8953/latest1 (CIP135, KernelSU in-tree), the base the Yoru developer named
+          git init -q kernel
+          git -C kernel fetch -q --depth 1 https://github.com/imren0x/msm-4.19 8320b4bdd724201a695156193002b500f81b4280
+          git -C kernel checkout -q FETCH_HEAD
+          test "$(cat kernel/localversion-cip)" = "-cip135"
+
+          # ZyC clang 12.0.1, the compiler the running Yoru kernel was built with
+          mkdir clang
+          curl -sSLf https://github.com/ZyCromerZ/Clang/releases/download/12.0.1-20230207-release/Clang-12.0.1-20230207.tar.gz | tar -xz -C clang
+          clang/bin/clang --version | grep 'ZyC clang version 12.0.1'
+          git clone -q --depth 1 https://github.com/Monir420/Anykernel3 ak3
+
+      - name: Apply GPU fix
+        if: ${{ inputs.gpu_fix }}
+        run: |
+          cat > fix.patch <<'PATCH'
+          diff --git a/drivers/gpu/msm/kgsl_pwrscale.c b/drivers/gpu/msm/kgsl_pwrscale.c
+          index 3ea7d28..d39b730 100644
+          --- a/drivers/gpu/msm/kgsl_pwrscale.c
+          +++ b/drivers/gpu/msm/kgsl_pwrscale.c
+          @@ -950,6 +950,19 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
+           	gpu_profile = &pwrscale->gpu_profile;
+           	profile = &pwrscale->gpu_profile.profile;
+           
+          +	/*
+          +	 * devfreq needs an OPP table on the GPU device. If the device tree
+          +	 * does not provide one, build it from the KGSL power levels.
+          +	 */
+          +	if (dev_pm_opp_get_opp_count(dev) <= 0) {
+          +		for (i = 0; i < pwr->num_pwrlevels - 1; i++) {
+          +			ret = dev_pm_opp_add(dev, pwr->pwrlevels[i].gpu_freq, 0);
+          +			if (ret)
+          +				dev_err(device->dev, "Failed to add GPU OPP: %d\n",
+          +					ret);
+          +		}
+          +	}
+          +
+           	pwr->nb.notifier_call = opp_notify;
+           
+           	dev_pm_opp_register_notifier(dev, &pwr->nb);
+          @@ -1038,6 +1051,8 @@ int kgsl_pwrscale_init(struct device *dev, const char *governor)
+           	devfreq = devfreq_add_device(dev, &pwrscale->gpu_profile.profile,
+           			governor, pwrscale->gpu_profile.private_data);
+           	if (IS_ERR(devfreq)) {
+          +		dev_err(device->dev, "GPU devfreq init failed: %ld\n",
+          +			PTR_ERR(devfreq));
+           		device->pwrscale.enabled = false;
+           		return PTR_ERR(devfreq);
+           	}
+          PATCH
+          git -C kernel apply ../fix.patch
+
+      - name: Add force_normal_boot support
+        run: |
+          cat > fnb.patch <<'PATCH'
+          diff --git a/fs/proc/Kconfig b/fs/proc/Kconfig
+          index ac010c52761e..38f2fffe86e4 100644
+          --- a/fs/proc/Kconfig
+          +++ b/fs/proc/Kconfig
+          @@ -118,3 +118,10 @@ config PROC_CMDLINE_OVERRIDE_ANDROID_BOOT_DEVICES
+           	help
+           	  Say Y here to override Android boot devices parameter value
+           	  from bootdevice parameter that supplied by the LK bootloader.
+          +
+          +config PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT
+          +	bool "Append Android force normal boot parameter to /proc/cmdline"
+          +	default y
+          +	help
+          +	  Say Y here to append androidboot.force_normal_boot=1 to /proc/cmdline
+          +	  if skip_initramf is present in command line.
+          diff --git a/fs/proc/cmdline.c b/fs/proc/cmdline.c
+          index 7f279ab68294..0915e30608ff 100644
+          --- a/fs/proc/cmdline.c
+          +++ b/fs/proc/cmdline.c
+          @@ -8,12 +8,20 @@
+           #include <linux/of.h>
+           #endif
+           
+          -#ifdef CONFIG_INITRAMFS_IGNORE_SKIP_FLAG
+          +#if defined(CONFIG_INITRAMFS_IGNORE_SKIP_FLAG) || \
+          +    defined(CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT)
+           #define INITRAMFS_STR_FIND "skip_initramf"
+          +#endif
+          +
+          +#ifdef CONFIG_INITRAMFS_IGNORE_SKIP_FLAG
+           #define INITRAMFS_STR_REPLACE "want_initramf"
+           #define INITRAMFS_STR_LEN (sizeof(INITRAMFS_STR_FIND) - 1)
+           #endif
+           
+          +#ifdef CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT
+          +#define ANDROID_FORCE_NORMAL_BOOT_STR "androidboot.force_normal_boot=1"
+          +#endif
+          +
+           #ifdef CONFIG_PROC_CMDLINE_OVERRIDE_ANDROID_BOOT_DEVICES
+           #define ANDROID_BOOT_DEVICES_STR_FIND "androidboot.boot_devices=soc/"
+           #define ANDROID_BOOT_DEVICES_STR_LEN (sizeof(ANDROID_BOOT_DEVICES_STR_FIND) - 1)
+          @@ -32,6 +40,9 @@ static char proc_command_line[COMMAND_LINE_SIZE];
+           static void proc_command_line_init(void) {
+           	char *offset_addr, *offset_addr2;
+           	size_t value_len;
+          +#ifdef CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT
+          +	char *proc_command_line_tail;
+          +#endif
+           #ifdef CONFIG_PROC_CMDLINE_APPEND_ANDROID_FSTAB_SUFFIX
+           	const char *android_fstab_suffix;
+           #endif
+          @@ -49,6 +60,17 @@ static void proc_command_line_init(void) {
+           		snprintf(proc_command_line, COMMAND_LINE_SIZE, "%s androidboot.fstab_suffix=%s", proc_command_line, android_fstab_suffix);
+           #endif
+           
+          +#ifdef CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT
+          +	if (strstr(saved_command_line, INITRAMFS_STR_FIND)) {
+          +		proc_command_line_tail = proc_command_line + strlen(proc_command_line);
+          +		if (proc_command_line_tail - proc_command_line + 1 + sizeof(ANDROID_FORCE_NORMAL_BOOT_STR) < COMMAND_LINE_SIZE) {
+          +			memcpy(proc_command_line_tail, " ", 1);
+          +			memcpy(proc_command_line_tail + 1, ANDROID_FORCE_NORMAL_BOOT_STR,
+          +				sizeof(ANDROID_FORCE_NORMAL_BOOT_STR));
+          +		}
+          +	}
+          +#endif
+          +
+           #ifdef CONFIG_PROC_CMDLINE_OVERRIDE_ANDROID_BOOT_DEVICES
+           	offset_addr = strstr(proc_command_line, ANDROID_BOOT_DEVICES_STR_FIND);
+           	if (offset_addr && saved_lk_bootdevice[0]) {
+          @@ -78,4 +100,4 @@ static int __init proc_cmdline_init(void)
+           	proc_create_single("cmdline", 0, NULL, cmdline_proc_show);
+           	return 0;
+           }
+          -fs_initcall(proc_cmdline_init);
+          +fs_initcall(proc_cmdline_init);
+          \ No newline at end of file
+          PATCH
+          git -C kernel apply ../fnb.patch
+
+      - name: Add ramoops region (crash logs in /sys/fs/pstore)
+        run: |
+          cat >> kernel/arch/arm64/boot/dts/vendor/qcom/vince-titanium.dts <<'DTS'
+
+          / {
+          	reserved-memory {
+          		ramoops@9ff00000 {
+          			compatible = "ramoops";
+          			reg = <0x0 0x9ff00000 0x0 0x100000>;
+          			record-size = <0x1000>;
+          			console-size = <0x80000>;
+          			ftrace-size = <0x1000>;
+          			pmsg-size = <0x8000>;
+          		};
+          	};
+          };
+          DTS
+
+      - name: Build
+        run: |
+          export PATH="$PWD/clang/bin:$PATH"
+          cd kernel
+          mkdir -p out
+          cp ../yoru_defconfig out/.config
+          # enable the device options this unified source expects (rosy etc.)
+          scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/mi8953.config
+          ARGS="O=out ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          scripts/config --file out/.config --set-str LOCALVERSION "-Sleepy-Reborn" -d LOCALVERSION_AUTO -e PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT
+          export KBUILD_BUILD_USER=MMonir KBUILD_BUILD_HOST=BD
+          make $ARGS olddefconfig
+          for o in MACH_XIAOMI_VINCE FINGERPRINT_FPC1020_ROSY FINGERPRINT_GF3208_ROSY TOUCHSCREEN_TD4310_LANSI_E7 PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT; do
+            grep -x "CONFIG_$o=y" out/.config
+          done
+          grep -x 'CONFIG_KSU=y' out/.config
+
+          echo "=== config diff (< running kernel, > this build) ==="
+          diff <(grep '^CONFIG_' ../yoru_defconfig | sort) <(grep '^CONFIG_' out/.config | sort) || true
+          grep -qx 'CONFIG_KSU=y' out/.config || echo "::warning::CONFIG_KSU is off, this build will have no KernelSU"
+
+          make -j$(nproc) $ARGS Image.gz-dtb
+
+      - name: Prepare AnyKernel3
+        run: |
+          cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/
+          cd ak3
+          rm -rf .git .github README.md
+          cat > anykernel.sh <<'AK'
+          properties() { '
+          kernel.string=Sleepy-Reborn for vince
+          do.devicecheck=1
+          do.modules=0
+          do.cleanup=1
+          device.name1=vince
+          '; }
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          . tools/ak3-core.sh;
+          split_boot;
+          flash_boot;
+          AK
+
+      # Upload the folder itself, so the downloaded zip can be flashed directly
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sleepy-Reborn-vince-gpu-${{ inputs.gpu_fix }}
+          path: ak3/
