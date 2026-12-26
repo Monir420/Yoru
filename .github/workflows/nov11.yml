@@ -5,6 +5,11 @@ on:
       gpu_fix:
         description: "Apply GPU devfreq patch"
         type: boolean
+        default: true
+
+      gpu_oc:
+        description: "Keep GPU overclock (725 MHz). Off = stock 650 MHz"
+        type: boolean
         default: false
 
 jobs:
@@ -72,6 +77,32 @@ jobs:
           PATCH
           git -C kernel apply ../fix.patch
 
+      - name: Remove GPU overclock
+        if: ${{ !inputs.gpu_oc }}
+        run: |
+          f=kernel/arch/arm64/boot/dts/vendor/qcom/vince-titanium.dts
+          grep -q '#include "msm8953-oc-gpu.dtsi"' $f
+          sed -i '/#include "msm8953-oc-gpu.dtsi"/d' $f
+          ! grep -q 'oc-gpu' $f
+
+      - name: Add ramoops region (crash logs in /sys/fs/pstore)
+        run: |
+          cat >> kernel/arch/arm64/boot/dts/vendor/qcom/vince-titanium.dts <<'DTS'
+
+          / {
+          	reserved-memory {
+          		ramoops@9ff00000 {
+          			compatible = "ramoops";
+          			reg = <0x0 0x9ff00000 0x0 0x100000>;
+          			record-size = <0x1000>;
+          			console-size = <0x80000>;
+          			ftrace-size = <0x1000>;
+          			pmsg-size = <0x8000>;
+          		};
+          	};
+          };
+          DTS
+
       - name: Build
         run: |
           export PATH="$PWD/clang/bin:$PATH"
@@ -117,5 +148,5 @@ jobs:
       # Upload the folder itself, so the downloaded zip can be flashed directly
       - uses: actions/upload-artifact@v4
         with:
-          name: vince-nov11-gpu-${{ inputs.gpu_fix }}
+          name: vince-nov11-gpu-${{ inputs.gpu_fix }}-oc-${{ inputs.gpu_oc }}
           path: ak3/
