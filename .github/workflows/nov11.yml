@@ -26,7 +26,10 @@ jobs:
           git -C kernel checkout -q FETCH_HEAD
           test "$(cat kernel/localversion-cip)" = "-cip136"
 
-          git clone -q --depth 1 https://github.com/kdrag0n/proton-clang clang
+          # ZyC clang 12.0.1, the compiler the running Yoru kernel was built with
+          mkdir clang
+          curl -sSLf https://github.com/ZyCromerZ/Clang/releases/download/12.0.1-20230207-release/Clang-12.0.1-20230207.tar.gz | tar -xz -C clang
+          clang/bin/clang --version | grep 'ZyC clang version 12.0.1'
           git clone -q --depth 1 https://github.com/Monir420/Anykernel3 ak3
 
       - name: Apply GPU fix
@@ -75,8 +78,13 @@ jobs:
           cd kernel
           mkdir -p out
           cp ../yoru_defconfig out/.config
+          # enable the device options this unified source expects (tiffany, rosy, etc.)
+          scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/mi8953.config
           ARGS="O=out ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
           make $ARGS olddefconfig
+          for o in MACH_XIAOMI_VINCE MACH_XIAOMI_TIFFANY FINGERPRINT_FPC1020_ROSY FINGERPRINT_GF3208_ROSY TOUCHSCREEN_TD4310_LANSI_E7; do
+            grep -x "CONFIG_$o=y" out/.config
+          done
           grep -x 'CONFIG_KSU=y' out/.config
 
           echo "=== config diff (< running kernel, > this build) ==="
