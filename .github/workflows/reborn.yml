@@ -182,12 +182,16 @@ jobs:
           scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/mi8953.config
           ARGS="O=out ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
           scripts/config --file out/.config --set-str LOCALVERSION "-Sleepy-Reborn" -d LOCALVERSION_AUTO -e PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT
+          # latest1 cannot link both DWC3 MSM drivers; keep the legacy one its mi8953.config selects
+          scripts/config --file out/.config -d USB_DWC3_MSM
           export KBUILD_BUILD_USER=MMonir KBUILD_BUILD_HOST=BD
           make $ARGS olddefconfig
           for o in MACH_XIAOMI_VINCE FINGERPRINT_FPC1020_ROSY FINGERPRINT_GF3208_ROSY TOUCHSCREEN_TD4310_LANSI_E7 PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT; do
             grep -x "CONFIG_$o=y" out/.config
           done
           grep -x 'CONFIG_KSU=y' out/.config
+          grep -x 'CONFIG_USB_DWC3_MSM_LEGACY=y' out/.config
+          if grep -x 'CONFIG_USB_DWC3_MSM=y' out/.config; then exit 1; fi
 
           echo "=== config diff (< running kernel, > this build) ==="
           diff <(grep '^CONFIG_' ../yoru_defconfig | sort) <(grep '^CONFIG_' out/.config | sort) || true
