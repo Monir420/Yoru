@@ -125,6 +125,36 @@ jobs:
           git -C kernel checkout -q $C -- drivers/kernelsu arch/arm64/configs/vendor/ksu.config
           grep -q 'KSU_VERSION=32735' kernel/drivers/kernelsu/Kbuild
 
+      - name: Restore device tree fstab (non-dynamic ROM)
+        run: |
+          cat >> kernel/arch/arm64/boot/dts/vendor/qcom/vince-titanium.dts <<'DTS'
+
+          /* Non-dynamic ROM: first-stage init reads the fstab from the device tree. */
+          &firmware {
+          	android {
+          		fstab {
+          			compatible = "android,fstab";
+          			vendor {
+          				compatible = "android,vendor";
+          				dev = "/dev/block/platform/soc/7824900.sdhci/by-name/cust";
+          				type = "ext4";
+          				mnt_flags = "ro,barrier=1,discard";
+          				fsmgr_flags = "wait";
+          				status = "ok";
+          			};
+          			system {
+          				compatible = "android,system";
+          				dev = "/dev/block/platform/soc/7824900.sdhci/by-name/system";
+          				type = "ext4";
+          				mnt_flags = "ro,barrier=1,discard";
+          				fsmgr_flags = "wait";
+          				status = "ok";
+          			};
+          		};
+          	};
+          };
+          DTS
+
       - name: Build
         run: |
           export PATH="$PWD/clang/bin:$PATH"
@@ -158,6 +188,9 @@ jobs:
           grep -qx 'CONFIG_KSU=y' out/.config || echo "::warning::CONFIG_KSU is off, this build will have no KernelSU"
 
           make -j$(nproc) $ARGS Image.gz-dtb
+          # Stop here if the appended device tree lost the fstab again
+          grep -a -q 'by-name/cust' out/arch/arm64/boot/Image.gz-dtb
+          grep -a -q 'by-name/system' out/arch/arm64/boot/Image.gz-dtb
 
       - name: Prepare AnyKernel3
         run: |
