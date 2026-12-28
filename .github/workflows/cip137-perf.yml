@@ -1,4 +1,4 @@
-name: Build Sleepy-Reborn (msm8953 4.19 CIP137 SUSFS)
+name: Build Sleepy-Reborn (mi8953 4.19 CIP137 SUSFS)
 on:
   workflow_dispatch:
     inputs:
@@ -162,6 +162,8 @@ jobs:
           cd kernel
           # The name is exactly 4.19.325-cip137-Sleepy-Reborn: no localversion files, no -st21/-dirty
           rm -f localversion*
+          # an empty .scmversion makes scripts/setlocalversion skip the -g<commit>-dirty suffix
+          : > .scmversion
           mkdir -p out
           # base config from the kernel source itself
           BASE=arch/arm64/configs/vendor/msm8953-perf_defconfig
