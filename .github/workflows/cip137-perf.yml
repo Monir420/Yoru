@@ -1,4 +1,4 @@
-name: Build Sleepy-Reborn (vince 4.19 CIP137 SUSFS)
+name: Build Sleepy-Reborn (msm8953 4.19 CIP137 SUSFS)
 on:
   workflow_dispatch:
     inputs:
@@ -160,8 +160,8 @@ jobs:
         run: |
           export PATH="$PWD/clang/bin:$PATH"
           cd kernel
-          # drop the -stNN part of the kernel name
-          rm -f localversion-st
+          # The name is exactly 4.19.325-cip137-Sleepy-Reborn: no localversion files, no -st21/-dirty
+          rm -f localversion*
           mkdir -p out
           # base config from the kernel source itself
           BASE=arch/arm64/configs/vendor/msm8953-perf_defconfig
@@ -170,7 +170,7 @@ jobs:
           # enable the device options this unified source expects (rosy etc.)
           scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/mi8953.config arch/arm64/configs/vendor/ksu.config
           ARGS="O=out ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LOCALVERSION="
-          scripts/config --file out/.config --set-str LOCALVERSION "-Sleepy-Reborn" -d LOCALVERSION_AUTO -e PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT
+          scripts/config --file out/.config --set-str LOCALVERSION "-cip137-Sleepy-Reborn" -d LOCALVERSION_AUTO -e PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT
           # Keep only the legacy DWC3 MSM driver, as in the build that works on the phone
           scripts/config --file out/.config -d USB_DWC3_MSM
           scripts/config --file out/.config -e KSU_SUSFS
@@ -193,6 +193,7 @@ jobs:
 
           make -j$(nproc) $ARGS Image.gz-dtb
           echo "::notice::Kernel name: $(cat out/include/config/kernel.release)"
+          test "$(cat out/include/config/kernel.release)" = "4.19.325-cip137-Sleepy-Reborn"
           # Stop here if the appended device tree lost the fstab again
           grep -a -q 'by-name/cust' out/arch/arm64/boot/Image.gz-dtb
           grep -a -q 'by-name/system' out/arch/arm64/boot/Image.gz-dtb
